@@ -1,0 +1,855 @@
+
+import {
+  Moon, Sun,
+  BarChart3, Database,
+  Users, Search, Mail, Phone,
+  ChevronRight, X,
+  Loader2, Eye, EyeOff,
+  TrendingUp, Target, DollarSign, RefreshCw, Grid,
+  Filter, Percent, ShoppingBag, Target as CplIcon,
+  Calendar, Layers, Check,
+  MousePointer2, Eye as ReachIcon, Layout,
+  Save, AlertCircle, Award, Trophy, Star,
+  Terminal, Code, Clipboard,
+  Play, Video, Activity,
+  BarChart as VerticalBarIcon, Menu, Sparkles, Copy
+} from 'lucide-react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+
+import { ASSETS, FORMATTERS } from './constants';
+import { fetchData, processSupabaseData } from './services/dataService';
+import { DashboardData, LoadingState, UserAuth, ClientLead, DashboardGoals, GoalMode, CreativePlayback } from './types';
+import { FunnelChartComponent } from './components/FunnelChartComponent';
+import { KPICard, KPIStatus } from './components/KPICard';
+import { MarketingEvolutionChart } from './components/MarketingEvolutionChart';
+import { VideoRetentionChart } from './components/VideoRetentionChart';
+import { supabase } from './services/supabase';
+
+const getRowValue = (row: any, possibleKeys: string[]) => {
+  if (!row) return null;
+  const rowKeys = Object.keys(row);
+  for (const key of possibleKeys) {
+    const normSearch = key.toLowerCase().replace(/[\s_]/g, '');
+    const foundKey = rowKeys.find(rk => rk.toLowerCase().replace(/[\s_]/g, '') === normSearch);
+    if (foundKey && row[foundKey] !== null && row[foundKey] !== undefined) return String(row[foundKey]);
+  }
+  return null;
+};
+
+const parseCurrencyValue = (val: string | null): number => {
+  if (!val) return 0;
+  // Remove currency symbols, spaces, and normalize decimal separator
+  // Assuming input might be "R$ 1.200,50" or "1200.50"
+  let clean = val.replace(/[R$\s]/g, '');
+  if (clean.includes(',') && clean.includes('.')) {
+    // Mixed separators (e.g. 1.200,50), remove dots, replace comma with dot
+    clean = clean.replace(/\./g, '').replace(',', '.');
+  } else if (clean.includes(',')) {
+    // Only comma (e.g. 1200,50), replace with dot
+    clean = clean.replace(',', '.');
+  }
+  return parseFloat(clean) || 0;
+};
+
+const CAMPAIGN_KEYS = ["Campaign", "Campanha", "campaign_name", "Campaign Name"];
+const ADSET_KEYS = ["Ad Set Name", "Conjunto de Anuncios", "ad_set_name", "adset_name", "Conjunto de anúncios"];
+const AD_KEYS = ["Ad Name", "Nome do Anuncio", "ad_name", "Nome do anúncio", "Anúncio"];
+
+export const StatusBadge = ({ status }: { status: KPIStatus }) => {
+  if (!status) return null;
+  const isGood = status === 'BOM';
+  const isAvg = status === 'MÉDIA';
+  const color = isGood ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : isAvg ? 'bg-amber-100 text-amber-700 border-amber-200' : 'bg-red-100 text-red-700 border-red-200';
+
+  return (
+    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${color}`}>
+      {status}
+    </span>
+  );
+};
+
+const App: React.FC = () => {
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('even_theme') === 'dark');
+  const [loading, setLoading] = useState<LoadingState>(LoadingState.IDLE);
+  const [isFiltering, setIsFiltering] = useState(false);
+  const [baseData, setBaseData] = useState<DashboardData | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'overview' | 'metas' | 'marketing' | 'sales'>('overview');
+
+  const [isInspectOpen, setIsInspectOpen] = useState(false);
+  const [inspectTable, setInspectTable] = useState<string | null>(null);
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => localStorage.getItem('even_auth') === 'true');
+  const [currentUser, setCurrentUser] = useState<UserAuth | null>(() => {
+    const saved = localStorage.getItem('even_user');
+    return saved ? JSON.parse(saved) : null;
+  });
+
+  const [goals, setGoals] = useState<DashboardGoals>(() => {
+    const saved = localStorage.getItem(`even_goals_${currentUser?.id || 'default'}`);
+    if (saved) return JSON.parse(saved);
+    return {
+      amountSpent: { value: 0, mode: 'monthly' },
+      leads: { value: 0, mode: 'monthly' },
+      cpl: { value: 0, mode: 'fixed' },
+      ctr: { value: 0, mode: 'fixed' },
+      cpm: { value: 0, mode: 'fixed' },
+      frequency: { value: 0, mode: 'fixed' }
+    };
+  });
+
+  const GoalInputCard = ({ icon: Icon, title, metricKey }: { icon: any, title: string, metricKey: keyof DashboardGoals }) => (
+    <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
+      <div className="flex items-center gap-3">
+        <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-primary"><Icon size={18} /></div>
+        <h4 className="text-sm font-semibold text-slate-800 dark:text-white">{title}</h4>
+      </div>
+      <div className="space-y-4">
+        <div>
+          <label className="text-xs font-medium text-slate-500 mb-1.5 block">Valor Alvo</label>
+          <input
+            type="number"
+            value={goals[metricKey].value}
+            onChange={(e) => setGoals({ ...goals, [metricKey]: { ...goals[metricKey], value: parseFloat(e.target.value) || 0 } })}
+            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium outline-none focus:ring-2 focus:ring-primary/20 transition-all dark:text-white"
+          />
+        </div>
+        {(metricKey === 'amountSpent' || metricKey === 'leads') && (
+          <div>
+            <label className="text-xs font-medium text-slate-500 mb-1.5 block">Modo de Cálculo</label>
+            <div className="flex gap-2">
+              {(['daily', 'monthly', 'fixed'] as GoalMode[]).map(m => (
+                <button
+                  key={m}
+                  onClick={() => setGoals({ ...goals, [metricKey]: { ...goals[metricKey], mode: m } })}
+                  className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-all ${goals[metricKey].mode === m ? 'bg-primary text-white shadow-sm' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'}`}
+                >
+                  {m === 'daily' ? 'Diário' : m === 'monthly' ? 'Mensal' : 'Fixo'}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const [loginForm, setLoginForm] = useState({ username: '', password: '' });
+  const [showPassword, setShowPassword] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  const [startDate, setStartDate] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().split('T')[0];
+  });
+  const [endDate, setEndDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+
+  const [selectedCampaigns, setSelectedCampaigns] = useState<string[]>([]);
+  const [isCampaignDropdownOpen, setIsCampaignDropdownOpen] = useState(false);
+  const campaignRef = useRef<HTMLDivElement>(null);
+
+  const [selectedAdSets, setSelectedAdSets] = useState<string[]>([]);
+  const [isAdSetDropdownOpen, setIsAdSetDropdownOpen] = useState(false);
+  const adSetRef = useRef<HTMLDivElement>(null);
+
+  const [selectedAds, setSelectedAds] = useState<string[]>([]);
+  const [isAdDropdownOpen, setIsAdDropdownOpen] = useState(false);
+  const adRef = useRef<HTMLDivElement>(null);
+
+  const [salesSearch, setSalesSearch] = useState('');
+  const [selectedStage, setSelectedStage] = useState<string>('all');
+
+  const [retentionSortOrder, setRetentionSortOrder] = useState<'default' | 'highest'>('default');
+
+  const [isAIModalOpen, setIsAIModalOpen] = useState(false);
+  const [aiReport, setAiReport] = useState<string>('');
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+
+  const loadData = async (silent = false) => {
+    if (!currentUser) return;
+    // Fix for user 'pedrosa' using specific table
+    let salesTable = `Vendas_${currentUser.id}`;
+    if (currentUser.username.toLowerCase().includes('pedrosa')) {
+      salesTable = 'Vendas_2';
+    }
+    const tablesToFetch = [`Marketing_${currentUser.id}`, salesTable, `Dados`];
+    if (!silent) setLoading(LoadingState.LOADING);
+    const result = await fetchData(tablesToFetch);
+    setBaseData(result.data);
+    if (result.error) setErrorMessage(result.error);
+    setLoading(LoadingState.SUCCESS);
+    if (result.data.fetchedTables && result.data.fetchedTables.length > 0) {
+      setInspectTable(result.data.fetchedTables[0]);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated) loadData();
+  }, [isAuthenticated, currentUser?.id]);
+
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('even_theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('even_theme', 'light');
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (campaignRef.current && !campaignRef.current.contains(event.target as Node)) setIsCampaignDropdownOpen(false);
+      if (adSetRef.current && !adSetRef.current.contains(event.target as Node)) setIsAdSetDropdownOpen(false);
+      if (adRef.current && !adRef.current.contains(event.target as Node)) setIsAdDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const filterOptions = useMemo(() => {
+    if (!baseData?.rawDataByTable) return { campaigns: [], adSets: [], ads: [] };
+    const marketingTable = Object.keys(baseData.rawDataByTable).find(k => k.toLowerCase().includes('marketing'));
+    if (!marketingTable) return { campaigns: [], adSets: [], ads: [] };
+    const rows = (baseData.rawDataByTable[marketingTable] as any[]);
+    const campaigns = Array.from(new Set(rows.map(r => getRowValue(r, CAMPAIGN_KEYS)).filter(Boolean))).sort() as string[];
+    const adSetsRows = selectedCampaigns.length > 0 ? rows.filter(r => selectedCampaigns.includes(getRowValue(r, CAMPAIGN_KEYS) || '')) : rows;
+    const adSets = Array.from(new Set(adSetsRows.map(r => getRowValue(r, ADSET_KEYS)).filter(Boolean))).sort() as string[];
+    let adsRows = rows;
+    if (selectedCampaigns.length > 0) adsRows = adsRows.filter(r => selectedCampaigns.includes(getRowValue(r, CAMPAIGN_KEYS) || ''));
+    if (selectedAdSets.length > 0) adsRows = adsRows.filter(r => selectedAdSets.includes(getRowValue(r, ADSET_KEYS) || ''));
+    const ads = Array.from(new Set(adsRows.map(r => getRowValue(r, AD_KEYS)).filter(Boolean))).sort() as string[];
+    return { campaigns, adSets, ads };
+  }, [baseData, selectedCampaigns, selectedAdSets]);
+
+  // Efeito para disparar animação de filtragem
+  useEffect(() => {
+    setIsFiltering(true);
+    const timer = setTimeout(() => setIsFiltering(false), 300);
+    return () => clearTimeout(timer);
+  }, [startDate, endDate, selectedCampaigns, selectedAdSets, selectedAds]);
+
+  const data = useMemo(() => {
+    if (!baseData?.rawDataByTable) return baseData;
+    const filteredRawData: Record<string, any[]> = {};
+    const allFilteredRows: any[] = [];
+    Object.entries(baseData.rawDataByTable).forEach(([tableName, rows]) => {
+      const filtered = (rows as any[]).filter(row => {
+        if (selectedCampaigns.length > 0) { const val = getRowValue(row, CAMPAIGN_KEYS); if (val && !selectedCampaigns.includes(val)) return false; }
+        if (selectedAdSets.length > 0) { const val = getRowValue(row, ADSET_KEYS); if (val && !selectedAdSets.includes(val)) return false; }
+        if (selectedAds.length > 0) { const val = getRowValue(row, AD_KEYS); if (val && !selectedAds.includes(val)) return false; }
+        if (startDate || endDate) {
+          const rowDateRaw = row.Date || row.Day || row.dia || row.data || row.created_at;
+          if (rowDateRaw) { const rowDate = new Date(rowDateRaw); if (startDate && rowDate < new Date(startDate)) return false; if (endDate && rowDate > new Date(endDate)) return false; }
+        }
+        return true;
+      });
+      filteredRawData[tableName] = filtered;
+      allFilteredRows.push(...filtered);
+    });
+    return processSupabaseData(allFilteredRows, baseData.fetchedTables || [], filteredRawData);
+  }, [baseData, startDate, endDate, selectedCampaigns, selectedAdSets, selectedAds]);
+
+  const handleSaveGoals = () => {
+    localStorage.setItem(`even_goals_${currentUser?.id || 'default'}`, JSON.stringify(goals));
+    alert('Metas salvas com sucesso!');
+  };
+
+  const getScaledValue = (metric: { value: number; mode: GoalMode }) => {
+    if (!startDate || !endDate || metric.mode === 'fixed') return metric.value;
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    const diffTime = Math.abs(end.getTime() - start.getTime());
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+    const factor = metric.mode === 'monthly' ? (diffDays / 30) : diffDays;
+    return metric.value * factor;
+  };
+
+  const scaledGoals = useMemo(() => ({
+    amountSpent: getScaledValue(goals.amountSpent),
+    leads: getScaledValue(goals.leads),
+    cpl: goals.cpl.value,
+    ctr: goals.ctr.value,
+    cpm: goals.cpm.value,
+    frequency: goals.frequency.value
+  }), [goals, startDate, endDate]);
+
+  const calculateStatus = (actual: number, target: number, type: 'higher-better' | 'lower-better'): KPIStatus => {
+    if (target === 0) return undefined;
+    const diff = (actual / target);
+    const buffer = 0.05;
+    if (type === 'higher-better') {
+      if (diff > (1 + buffer)) return 'BOM';
+      if (diff < (1 - buffer)) return 'RUIM';
+      return 'MÉDIA';
+    } else {
+      if (diff < (1 - buffer)) return 'BOM';
+      if (diff > (1 + buffer)) return 'RUIM';
+      return 'MÉDIA';
+    }
+  };
+
+  const statusMap = useMemo(() => {
+    if (!data) return {};
+    return {
+      amountSpent: calculateStatus(data.metrics.totalSpend, scaledGoals.amountSpent, 'lower-better'),
+      leads: calculateStatus(data.metrics.totalLeads, scaledGoals.leads, 'higher-better'),
+      cpl: calculateStatus(data.metrics.marketingMetrics.cpl, scaledGoals.cpl, 'lower-better'),
+      ctr: calculateStatus(data.metrics.marketingMetrics.ctr, scaledGoals.ctr, 'higher-better'),
+      cpm: calculateStatus(data.metrics.marketingMetrics.cpm, scaledGoals.cpm, 'lower-better'),
+      frequency: calculateStatus(data.metrics.marketingMetrics.frequency, scaledGoals.frequency, 'lower-better')
+    };
+  }, [data, scaledGoals]);
+
+  const adRankingData = useMemo(() => {
+    if (!data?.rawDataByTable) return [];
+    const marketingTable = Object.keys(data.rawDataByTable).find(k => k.toLowerCase().includes('marketing'));
+    if (!marketingTable) return [];
+    const rows = data.rawDataByTable[marketingTable] as any[];
+    const adStats: Record<string, { campaign: string, adset: string, ad: string, leads: number, spend: number, clicks: number, impressions: number }> = {};
+    rows.forEach(row => {
+      const campaign = getRowValue(row, CAMPAIGN_KEYS) || 'N/A';
+      const adset = getRowValue(row, ADSET_KEYS) || 'N/A';
+      const ad = getRowValue(row, AD_KEYS) || 'N/A';
+      const key = `${campaign}-${adset}-${ad}`;
+      const leads = parseCurrencyValue(getRowValue(row, ["leads", "lead count", "leads_gerados", "results"]));
+      const spend = parseCurrencyValue(getRowValue(row, ["Amount Spent", "investimento", "valor gasto", "spent"]));
+      const clicks = parseCurrencyValue(getRowValue(row, ["Link Clicks", "cliques", "clicks"]));
+      const impressions = parseCurrencyValue(getRowValue(row, ["Impressions", "impressoes"]));
+      if (!adStats[key]) { adStats[key] = { campaign, adset, ad, leads: 0, spend: 0, clicks: 0, impressions: 0 }; }
+      adStats[key].leads += leads;
+      adStats[key].spend += spend;
+      adStats[key].clicks += clicks;
+      adStats[key].impressions += impressions;
+    });
+    return Object.values(adStats)
+      .map(item => ({ ...item, cpl: item.leads > 0 ? item.spend / item.leads : item.spend, ctr: item.impressions > 0 ? (item.clicks / item.impressions) * 100 : 0 }))
+      .sort((a, b) => {
+        // Efficiency Score: (Leads * Leads) / Spend
+        // This formula prioritizes ads with HIGH VOLUME and LOW CPL.
+        // It prevents an ad with 1 lead and R$1.00 (Score ~1) from beating an ad with 73 leads and R$750 (Score ~7.1).
+        // It also prevents an ad with 100 leads and R$5000 (Score ~2) from beating the efficient one.
+        const scoreA = a.spend > 0 ? (a.leads * a.leads) / a.spend : 0;
+        const scoreB = b.spend > 0 ? (b.leads * b.leads) / b.spend : 0;
+
+        if (Math.abs(scoreA - scoreB) > 0.01) return scoreB - scoreA;
+        if (b.ctr !== a.ctr) return b.ctr - a.ctr;
+        return b.leads - a.leads;
+      });
+  }, [data]);
+
+  const orderedStages = useMemo(() => {
+    if (!data?.funnelData) return [];
+    return data.funnelData.map(f => f.stage);
+  }, [data]);
+
+  const filteredLeads = useMemo(() => {
+    if (!data?.leadsList) return [];
+    return data.leadsList.filter(lead => {
+      const matchesSearch = lead.name.toLowerCase().includes(salesSearch.toLowerCase()) || lead.email.toLowerCase().includes(salesSearch.toLowerCase()) || lead.phone.toLowerCase().includes(salesSearch.toLowerCase());
+      const matchesStage = selectedStage === 'all' || lead.stage === selectedStage;
+      return matchesSearch && matchesStage;
+    });
+  }, [data, salesSearch, selectedStage]);
+
+  const toggleFilter = (list: string[], setList: (l: string[]) => void, item: string) => {
+    if (item === "__ALL__") { setList([]); return; }
+    setList(list.includes(item) ? list.filter(i => i !== item) : [...list, item]);
+  };
+
+  const FilterDropdown = ({ title, options, selected, onToggle, isOpen, setIsOpen, icon: Icon, dropdownRef }: any) => {
+    const [searchTerm, setSearchTerm] = useState('');
+    useEffect(() => { if (!isOpen) setSearchTerm(''); }, [isOpen]);
+    const filteredOptions = useMemo(() => !searchTerm ? options : options.filter((opt: string) => opt.toLowerCase().includes(searchTerm.toLowerCase())), [options, searchTerm]);
+    return (
+      <div ref={dropdownRef} className="relative flex-1 min-w-[200px] bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm flex items-center gap-3 cursor-pointer group hover:border-primary/30 transition-all" onClick={() => setIsOpen(!isOpen)}>
+        <div className="p-1.5 bg-slate-50 dark:bg-slate-900 rounded-md text-primary group-hover:bg-primary/10 transition-colors"><Icon size={16} /></div>
+        <div className="flex-1 overflow-hidden"><p className="text-[10px] font-medium text-slate-400 mb-0.5">{title}</p><p className="text-xs font-semibold text-slate-700 dark:text-white truncate">{selected.length === 0 ? `Todos` : selected.length === 1 ? selected[0] : `${selected.length} Selecionados`}</p></div>
+        <ChevronRight size={16} className={`text-slate-300 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+        {isOpen && (
+          <div className="absolute top-full left-0 mt-2 w-full min-w-[340px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 p-3 max-h-[500px] flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200" onClick={(e) => e.stopPropagation()}>
+            <div className="relative mb-3 px-1"><div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"><Search size={14} /></div><input type="text" autoFocus placeholder={`Pesquisar...`} className="w-full pl-9 pr-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none dark:text-white focus:ring-2 focus:ring-primary/20 transition-all" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} onClick={(e) => e.stopPropagation()} />{searchTerm && (<button onClick={() => setSearchTerm('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-300 hover:text-slate-500 transition-colors"><X size={14} /></button>)}</div>
+            <div className="flex-1 overflow-y-auto custom-scrollbar pr-1"><button onClick={() => { onToggle("__ALL__"); setIsOpen(false); }} className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium mb-1 transition-all ${selected.length === 0 ? 'bg-primary text-white shadow-sm' : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'}`}>Todos</button><div className="h-px bg-slate-100 dark:bg-slate-700 my-1"></div><div className="space-y-0.5">{filteredOptions.map((opt: string) => (<button key={opt} onClick={() => onToggle(opt)} className={`w-full flex items-start justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors text-left ${selected.includes(opt) ? 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400' : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-400'}`}><span className="whitespace-normal leading-relaxed pr-2 flex-1 break-words">{opt}</span>{selected.includes(opt) && <Check size={14} className="flex-shrink-0 mt-0.5" />}</button>))}</div>{filteredOptions.length === 0 && (<div className="px-4 py-8 text-center"><Database size={20} className="mx-auto text-slate-200 mb-2" /><p className="text-xs text-slate-400">{searchTerm ? 'Nenhum resultado.' : `Vazio.`}</p></div>)}</div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const consultAI = async () => {
+    setIsGeneratingReport(true);
+    setIsAIModalOpen(true);
+    setAiReport('');
+
+    try {
+      // Collect current tab data
+      const tabData = {
+        tab: activeTab,
+        metrics: data?.metrics,
+        goals: scaledGoals,
+        clientInfo: data?.clientInfo,
+        funnelData: activeTab === 'overview' || activeTab === 'sales' ? data?.funnelData : null,
+        marketingMetrics: activeTab === 'marketing' ? {
+          adRanking: adRankingData.slice(0, 10),
+          creativePlayback: data?.creativePlayback.slice(0, 5)
+        } : null,
+        leadsList: activeTab === 'sales' ? data?.leadsList.slice(0, 20) : null,
+        dateRange: { startDate, endDate }
+      };
+
+      // Create prompt for AI
+      const prompt = `Você é um consultor especialista em marketing digital e análise de dados. Analise os seguintes dados do dashboard e gere um relatório profissional e detalhado para o cliente.
+
+**Aba Atual:** ${activeTab === 'overview' ? 'Visão Geral' : activeTab === 'marketing' ? 'Marketing' : 'Vendas'}
+
+**Período:** ${startDate} até ${endDate}
+
+**Métricas Atuais:**
+${JSON.stringify(tabData.metrics, null, 2)}
+
+**Metas Configuradas:**
+${JSON.stringify(tabData.goals, null, 2)}
+
+**Informações do Cliente:**
+${JSON.stringify(tabData.clientInfo, null, 2)}
+
+${tabData.funnelData ? `**Funil de Vendas:**\n${JSON.stringify(tabData.funnelData, null, 2)}` : ''}
+
+${tabData.marketingMetrics ? `**Top Anúncios:**\n${JSON.stringify(tabData.marketingMetrics.adRanking, null, 2)}` : ''}
+
+${tabData.leadsList ? `**Leads (amostra):**\n${tabData.leadsList.length} leads no total` : ''}
+
+**Instruções:**
+1. Analise o desempenho atual comparando com as metas
+2. Identifique pontos fortes e áreas de melhoria
+3. Forneça recomendações específicas e acionáveis
+4. Use linguagem profissional mas acessível
+5. Organize o relatório em seções claras
+6. Inclua insights sobre ROI, eficiência de campanha e oportunidades
+
+Gere um relatório completo em português do Brasil.`;
+
+      // Call OpenAI API
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer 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`
+        },
+        body: JSON.stringify({
+          model: 'gpt-4',
+          messages: [
+            {
+              role: 'system',
+              content: 'Você é um consultor especialista em marketing digital e análise de performance. Gere relatórios profissionais, detalhados e acionáveis.'
+            },
+            {
+              role: 'user',
+              content: prompt
+            }
+          ],
+          temperature: 0.7,
+          max_tokens: 2000
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`API Error: ${response.status}`);
+      }
+
+      const result = await response.json();
+      const report = result.choices[0]?.message?.content || 'Não foi possível gerar o relatório.';
+
+      setAiReport(report);
+    } catch (error: any) {
+      console.error('Error generating AI report:', error);
+      setAiReport(`❌ Erro ao gerar relatório: ${error.message}\n\nVerifique sua conexão com a internet e tente novamente.`);
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  const copyReportToClipboard = () => {
+    navigator.clipboard.writeText(aiReport);
+    alert('Relatório copiado para a área de transferência!');
+  };
+
+  /* Mobile Menu State */
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  if (!isAuthenticated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6 font-sans">
+        <div className="w-full max-w-[440px] bg-white rounded-2xl shadow-2xl p-12 flex flex-col items-center animate-in fade-in zoom-in-95 duration-500">
+          <div className="flex items-center gap-2 px-4 py-2 bg-amber-50 rounded-full border border-amber-200 mb-6 max-w-sm">
+            <AlertCircle size={14} className="text-amber-600 flex-shrink-0" />
+            <p className="text-[10px] font-semibold text-amber-700 text-center leading-tight">Recomendamos o uso em Computador/Desktop para melhor visualização dos gráficos.</p>
+          </div>
+          <img src={ASSETS.LOGO} alt="Even" className="h-16 mb-2" /><h1 className="text-2xl font-bold text-[#1e293b] mb-1">Even Digital</h1><p className="text-sm text-slate-400 mb-10 font-medium">Performance Marketing Dashboard</p>
+          <form onSubmit={async (e) => { e.preventDefault(); setLoginError(''); setIsLoggingIn(true); try { const { data: userRows, error } = await supabase.from('Logins Even').select('*').eq('user', loginForm.username).eq('senha', loginForm.password).single(); if (error || !userRows) { setLoginError('Acesso inválido.'); setIsLoggingIn(false); return; } const authUser: UserAuth = { id: userRows.id, username: userRows.user, role: userRows.user === 'admin' ? 'admin' : 'user' }; localStorage.setItem('even_auth', 'true'); localStorage.setItem('even_user', JSON.stringify(authUser)); setCurrentUser(authUser); setIsAuthenticated(true); } catch (err) { setLoginError('Erro de conexão.'); } finally { setIsLoggingIn(false); } }} className="w-full space-y-5"><div className="space-y-2"><label className="text-sm font-semibold text-slate-600 ml-1">Usuário</label><input type="text" placeholder="Digite seu usuário" required className="w-full px-6 py-4 bg-[#333333] border-none rounded-xl text-sm font-medium text-white placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-primary/50 transition-all" value={loginForm.username} onChange={(e) => setLoginForm({ ...loginForm, username: e.target.value })} /></div><div className="space-y-2"><label className="text-sm font-semibold text-slate-600 ml-1">Senha</label><div className="relative w-full"><input type={showPassword ? "text" : "password"} placeholder="********" required className="w-full px-6 py-4 bg-[#333333] border-none rounded-xl text-sm font-medium text-white placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-primary/50 transition-all pr-12" value={loginForm.password} onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })} /><button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white transition-colors">{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></div>{loginError && <div className="text-rose-500 text-[11px] font-bold text-center bg-rose-50 py-2 rounded-lg">{loginError}</div>}<button type="submit" disabled={isLoggingIn} className="w-full py-4 mt-4 bg-primary hover:bg-primary-600 text-white rounded-xl font-bold text-base shadow-lg shadow-primary/30 flex items-center justify-center gap-2 transition-all">{isLoggingIn ? <Loader2 className="animate-spin" size={20} /> : "Acessar Dashboard"}</button></form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`min-h-screen flex bg-slate-50 dark:bg-slate-950 transition-colors duration-500 font-sans ${darkMode ? 'dark' : ''}`}>
+      {/* Mobile Menu Overlay */}
+      {isMobileMenuOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden" onClick={() => setIsMobileMenuOpen(false)}></div>
+      )}
+
+      <aside className={`w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-screen fixed z-50 transition-transform duration-300 lg:translate-x-0 ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+        <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-3"><img src={ASSETS.LOGO} alt="Logo" className="h-8" /><div><h2 className="text-lg font-bold text-slate-900 dark:text-white leading-none">Even</h2><span className="text-[10px] text-slate-400 font-medium block mt-1">Dashboard</span></div></div>
+          <button onClick={() => setIsMobileMenuOpen(false)} className="lg:hidden text-slate-400 hover:text-slate-600"><X size={20} /></button>
+        </div>
+        <nav className="flex-1 px-4 py-8 space-y-2">{[{ id: 'overview', label: 'Visão Geral', icon: <Grid size={18} /> }, { id: 'metas', label: 'Metas', icon: <Target size={18} /> }, { id: 'marketing', label: 'Marketing', icon: <BarChart3 size={18} /> }, { id: 'sales', label: 'Vendas', icon: <Users size={18} /> }].map(item => (<button key={item.id} onClick={() => { setActiveTab(item.id as any); setIsMobileMenuOpen(false); }} className={`flex items-center w-full px-4 py-3 rounded-lg font-medium text-sm transition-all ${activeTab === item.id ? 'bg-blue-50 text-blue-600' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'}`}><span className="mr-3">{item.icon}</span> {item.label}</button>))}</nav>
+        <div className="p-4"><div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-100 dark:border-slate-700"><div className="flex items-center gap-3"><div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/20 flex items-center justify-center text-blue-600 font-bold text-xs">G</div><div><p className="text-xs font-semibold text-slate-900 dark:text-white leading-none">Grupo Pedrosa</p><span className="text-[10px] text-slate-500 mt-1 block">Cliente</span></div></div><button onClick={() => { localStorage.clear(); setIsAuthenticated(false); setCurrentUser(null); }} className="mt-3 w-full py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-medium hover:text-red-600 hover:bg-red-50 transition-all transition-colors">Sair</button></div></div>
+      </aside>
+
+      <main className="flex-1 lg:ml-64 p-4 lg:p-6 overflow-auto h-screen custom-scrollbar relative w-full">
+        <header className="flex items-center justify-between mb-8">
+          <div className="flex items-center gap-4">
+            <button onClick={() => setIsMobileMenuOpen(true)} className="p-2 -ml-2 text-slate-500 lg:hidden hover:bg-slate-100 rounded-lg"><Menu size={24} /></button>
+            <div><h1 className="text-xl lg:text-2xl font-bold text-slate-900 dark:text-white">Dashboard</h1><p className="text-slate-500 text-xs lg:text-sm mt-1">Projeto: <span className="font-semibold text-primary">High Contorno</span></p></div>
+          </div>
+          <div className="flex items-center gap-3">
+            {activeTab !== 'metas' && data && (
+              <button
+                onClick={consultAI}
+                disabled={isGeneratingReport}
+                className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 text-white rounded-lg text-xs font-semibold shadow-lg shadow-purple-500/30 transition-all hover:shadow-xl hover:shadow-purple-500/40 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Sparkles size={16} className={isGeneratingReport ? 'animate-spin' : ''} />
+                <span className="hidden sm:inline">Consultar com IA</span>
+              </button>
+            )}
+            {(currentUser?.role === 'admin' || currentUser?.username.toLowerCase().includes('pedrosa')) && (
+              <button onClick={() => setIsInspectOpen(true)} className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 hover:text-primary hover:border-primary/30 transition-all shadow-sm group"><Database size={14} /> <span className="hidden sm:inline">Dados</span></button>
+            )}
+            <button onClick={() => setDarkMode(!darkMode)} className="p-2 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 shadow-sm transition-all hover:bg-slate-50">{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button>
+          </div>
+        </header>
+
+        {isInspectOpen && (currentUser?.role === 'admin' || currentUser?.username.toLowerCase().includes('pedrosa')) && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 sm:p-12 animate-in fade-in duration-300">
+            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={() => setIsInspectOpen(false)}></div>
+            <div className="relative w-full max-w-6xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl flex flex-col overflow-hidden h-full max-h-[85vh]">
+              <div className="p-8 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/20">
+                <div className="flex items-center gap-4"><div className="p-3 bg-primary/10 rounded-2xl text-primary"><Terminal size={24} /></div><div><h2 className="text-xl font-black text-slate-900 dark:text-white uppercase italic tracking-tighter">Explorador de Dados Supabase</h2><p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest italic mt-0.5">Visão Técnica: Todas as tabelas e colunas vinculadas ao seu usuário</p></div></div>
+                <button onClick={() => setIsInspectOpen(false)} className="p-3 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-slate-400 transition-colors"><X size={24} /></button>
+              </div>
+              <div className="flex flex-1 overflow-hidden">
+                <div className="w-72 border-r border-slate-100 dark:border-slate-800 p-6 space-y-2 overflow-y-auto bg-slate-50/30 dark:bg-slate-950/10">
+                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-4 italic">Tabelas Encontradas</p>
+                  {baseData?.fetchedTables?.map(tableName => (<button key={tableName} onClick={() => setInspectTable(tableName)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left transition-all ${inspectTable === tableName ? 'bg-primary text-white shadow-lg shadow-primary/20 font-bold' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium'}`}><Layers size={16} /><span className="text-xs truncate">{tableName}</span></button>))}
+                </div>
+                <div className="flex-1 flex flex-col overflow-hidden bg-white dark:bg-slate-900">
+                  {inspectTable && baseData?.rawDataByTable?.[inspectTable] ? (
+                    <><div className="p-4 border-b border-slate-50 dark:border-slate-800 flex items-center justify-between"><div className="flex items-center gap-3 text-[10px] font-black uppercase italic tracking-widest text-slate-400"><Code size={14} /> Tabela: {inspectTable} ({baseData.rawDataByTable[inspectTable].length} linhas)</div><button onClick={() => { navigator.clipboard.writeText(JSON.stringify(baseData?.rawDataByTable?.[inspectTable], null, 2)); alert('JSON copiado!'); }} className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-[9px] font-black text-slate-600 dark:text-slate-300 uppercase italic hover:bg-primary hover:text-white transition-all"><Clipboard size={12} /> Copiar Tudo</button></div><div className="flex-1 overflow-auto p-8 custom-scrollbar bg-slate-50/50 dark:bg-slate-950/20"><pre className="text-[11px] font-mono leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre">{JSON.stringify(baseData.rawDataByTable[inspectTable], null, 2)}</pre></div></>
+                  ) : (<div className="flex-1 flex flex-col items-center justify-center p-12 text-center"><Database size={64} className="text-slate-100 dark:text-slate-800 mb-6" /><p className="text-sm font-black text-slate-300 uppercase italic tracking-widest">Selecione uma tabela para visualizar os dados brutos</p></div>)}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isAIModalOpen && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-8 animate-in fade-in duration-300">
+            <div className="absolute inset-0 bg-slate-900/70 backdrop-blur-sm" onClick={() => !isGeneratingReport && setIsAIModalOpen(false)}></div>
+            <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col overflow-hidden max-h-[90vh]">
+              <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-gradient-to-r from-purple-500 to-blue-500 rounded-xl text-white shadow-lg">
+                    <Sparkles size={20} className={isGeneratingReport ? 'animate-spin' : ''} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Relatório de Consultoria com IA</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isGeneratingReport ? 'Analisando dados e gerando insights...' : 'Análise completa gerada'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsAIModalOpen(false)}
+                  disabled={isGeneratingReport}
+                  className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-400 transition-colors disabled:opacity-50"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
+                {isGeneratingReport ? (
+                  <div className="flex flex-col items-center justify-center py-20">
+                    <Loader2 className="animate-spin text-primary mb-4" size={48} />
+                    <p className="text-sm font-medium text-slate-600 dark:text-slate-300 mb-2">Consultando IA...</p>
+                    <p className="text-xs text-slate-400">Analisando métricas, metas e performance</p>
+                  </div>
+                ) : aiReport ? (
+                  <div className="prose prose-sm dark:prose-invert max-w-none">
+                    <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+                      {aiReport}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center py-20">
+                    <AlertCircle className="text-slate-300 mb-4" size={48} />
+                    <p className="text-sm text-slate-400">Nenhum relatório disponível</p>
+                  </div>
+                )}
+              </div>
+
+              {!isGeneratingReport && aiReport && (
+                <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between">
+                  <p className="text-xs text-slate-500">
+                    Relatório gerado em {new Date().toLocaleString('pt-BR')}
+                  </p>
+                  <button
+                    onClick={copyReportToClipboard}
+                    className="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary-600 text-white rounded-lg text-xs font-semibold transition-all shadow-sm"
+                  >
+                    <Copy size={14} />
+                    Copiar Relatório
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'overview' && data && (
+          <div className={`space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-10 transition-opacity ${isFiltering ? 'opacity-50' : 'opacity-100'}`}>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <KPICard title="VGV Gerenciado" value={FORMATTERS.currency(data.clientInfo.vgv)} meta="FONTE DE DADOS" metaValue="Base Dados" icon={<TrendingUp size={16} />} />
+              <KPICard title="Vendas Concluídas" value={FORMATTERS.currency(data.metrics.totalRevenue)} meta="STATUS ATUAL" metaValue="VGV Realizado" icon={<ShoppingBag size={16} />} trend="up" />
+              <KPICard title="Aproveitamento VGV" value={FORMATTERS.percent((data.metrics.totalRevenue / (data.clientInfo.vgv || 1)) * 100)} meta="TAXA DE SUCESSO" metaValue="Performance" icon={<Percent size={16} />} trend="up" />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <KPICard title="Investimento em Mídia" value={FORMATTERS.currency(data.metrics.totalSpend)} meta="META MENSAL" metaValue={FORMATTERS.currency(scaledGoals.amountSpent)} icon={<DollarSign size={16} />} statusTag={statusMap.amountSpent} inverseColors={true} />
+              <KPICard title="Total de Leads" value={FORMATTERS.number(data.metrics.marketingMetrics.leads)} meta="META MENSAL" metaValue={FORMATTERS.number(scaledGoals.leads)} icon={<RefreshCw size={16} />} statusTag={statusMap.leads} />
+              <KPICard title="CPL Médio" value={FORMATTERS.currency(data.metrics.marketingMetrics.cpl)} meta="META CPL" metaValue={FORMATTERS.currency(scaledGoals.cpl)} icon={<CplIcon size={16} />} statusTag={statusMap.cpl} />
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-wrap items-center gap-3">
+              <FilterDropdown title="Campanhas" options={filterOptions.campaigns} selected={selectedCampaigns} onToggle={(camp: any) => toggleFilter(selectedCampaigns, setSelectedCampaigns, camp)} isOpen={isCampaignDropdownOpen} setIsOpen={setIsCampaignDropdownOpen} icon={Layers} dropdownRef={campaignRef} />
+              <div className="h-10 w-px bg-slate-200 dark:bg-slate-700 hidden lg:block"></div>
+              <div className="flex items-center gap-3 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg flex-1 min-w-[300px] border border-slate-200 dark:border-slate-800"><Calendar size={18} className="text-primary" /><div className="flex-1 flex gap-4"><div className="flex-1"><p className="text-[10px] font-medium text-slate-400 mb-0.5">Início:</p><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full bg-transparent border-none text-xs font-semibold dark:text-white outline-none cursor-pointer" /></div><div className="flex-1"><p className="text-[10px] font-medium text-slate-400 mb-0.5">Fim:</p><input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full bg-transparent border-none text-xs font-semibold dark:text-white outline-none cursor-pointer" /></div></div></div>
+            </div>
+
+            <div className="grid grid-cols-12 gap-3">
+              <div className="col-span-7 bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700"><div className="flex items-center justify-between mb-5 px-4"><div className="flex items-center gap-3"><Filter size={18} className="text-primary" /><h3 className="text-lg font-semibold text-slate-800 dark:text-white">Fluxo do Funil de Vendas</h3></div><div className="px-3 py-1 bg-blue-50 text-blue-600 rounded-lg text-xs font-medium">Total: {data?.funnelData?.[0]?.count || 0} Leads</div></div><FunnelChartComponent data={data.funnelData} /></div>
+              <div className="col-span-5 flex flex-col gap-3"><div className="bg-primary dark:bg-primary p-8 rounded-xl text-white relative overflow-hidden flex flex-col justify-between shadow-lg min-h-[220px]"><div className="relative z-10"><p className="text-sm font-medium opacity-80 mb-2">ROI Estratégico Estimado</p><p className="text-6xl font-bold mb-4 tracking-tight leading-none">{data.metrics.totalSpend > 0 ? (data.metrics.totalRevenue / data.metrics.totalSpend).toFixed(1) : 0}x</p><div className="max-w-[240px]"><p className="text-xs opacity-60 leading-relaxed font-medium">Multiplicador de retorno baseado no faturamento real identificado no CRM contra o investimento em anúncios.</p></div></div><div className="absolute -right-10 -bottom-10 opacity-10 rotate-12"><TrendingUp size={240} /></div></div><div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700"><h4 className="text-lg font-semibold text-slate-800 dark:text-white mb-5">Eficiência de Conversão</h4><div className="space-y-6"><div className="flex items-center justify-between"><div><p className="text-xs font-medium text-slate-500 mb-1">Total Investido</p><p className="text-xl font-semibold text-primary leading-none">{FORMATTERS.currency(data.metrics.totalSpend)}</p></div><div className="text-right"><p className="text-xs font-medium text-slate-500 mb-1">Total Vendido</p><p className="text-xl font-semibold text-emerald-500 leading-none">{FORMATTERS.currency(data.metrics.totalRevenue)}</p></div></div><div className="h-2 w-full bg-slate-100 dark:bg-slate-900 rounded-full overflow-hidden flex shadow-inner"><div className="h-full bg-primary" style={{ width: '35%' }}></div><div className="h-full bg-emerald-500" style={{ width: '65%' }}></div></div></div></div></div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'metas' && (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
+            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
+                <div className="flex items-center gap-4">
+                  <div className="p-3 bg-primary/10 rounded-xl text-primary"><Target size={24} /></div>
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white leading-tight">Configuração de Metas</h2>
+                    <p className="text-xs text-slate-500 font-medium mt-0.5">Defina os objetivos de performance para os indicadores</p>
+                  </div>
+                </div>
+                <button onClick={handleSaveGoals} className="px-6 py-2.5 bg-primary hover:bg-primary-600 text-white rounded-lg font-semibold text-xs shadow-sm shadow-primary/20 flex items-center gap-2 transition-all active:scale-95">
+                  <Save size={16} /> Salvar Alterações
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <GoalInputCard icon={DollarSign} title="Orcamento" metricKey="amountSpent" />
+                <GoalInputCard icon={Users} title="Leads" metricKey="leads" />
+                <GoalInputCard icon={CplIcon} title="Custo por Lead (CPL)" metricKey="cpl" />
+                <GoalInputCard icon={Percent} title="CTR" metricKey="ctr" />
+                <GoalInputCard icon={ReachIcon} title="CPM" metricKey="cpm" />
+                <GoalInputCard icon={RefreshCw} title="Frequência" metricKey="frequency" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'marketing' && data && (
+          <div className={`space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-10 transition-opacity ${isFiltering ? 'opacity-50' : 'opacity-100'}`}>
+            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-wrap gap-3">
+              <FilterDropdown title="Campanhas" options={filterOptions.campaigns} selected={selectedCampaigns} onToggle={(i: any) => toggleFilter(selectedCampaigns, setSelectedCampaigns, i)} isOpen={isCampaignDropdownOpen} setIsOpen={setIsCampaignDropdownOpen} icon={Layers} dropdownRef={campaignRef} />
+              <FilterDropdown title="Conjuntos" options={filterOptions.adSets} selected={selectedAdSets} onToggle={(i: any) => toggleFilter(selectedAdSets, setSelectedAdSets, i)} isOpen={isAdSetDropdownOpen} setIsOpen={setIsAdSetDropdownOpen} icon={Layout} dropdownRef={adSetRef} />
+              <FilterDropdown title="Anúncios" options={filterOptions.ads} selected={selectedAds} onToggle={(i: any) => toggleFilter(selectedAds, setSelectedAds, i)} isOpen={isAdDropdownOpen} setIsOpen={setIsAdDropdownOpen} icon={Target} dropdownRef={adRef} />
+              <div className="h-10 w-px bg-slate-200 dark:bg-slate-700 hidden lg:block"></div>
+              <div className="flex items-center gap-3 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg flex-1 min-w-[300px] border border-slate-200 dark:border-slate-800"><Calendar size={18} className="text-primary" /><div className="flex-1 flex gap-4"><div className="flex-1"><p className="text-[10px] font-medium text-slate-400 mb-0.5">Início:</p><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full bg-transparent border-none text-xs font-semibold dark:text-white outline-none cursor-pointer" /></div><div className="flex-1"><p className="text-[10px] font-medium text-slate-400 mb-0.5">Fim:</p><input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full bg-transparent border-none text-xs font-semibold dark:text-white outline-none cursor-pointer" /></div></div></div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden flex flex-col divide-y divide-slate-100 dark:divide-slate-800/50">
+              <div className="grid grid-cols-5 divide-x divide-slate-100 dark:divide-slate-800/50">
+                {[
+                  { title: "Investimento", val: FORMATTERS.currency(data.metrics.totalSpend), icon: <DollarSign size={14} />, meta: FORMATTERS.currency(scaledGoals.amountSpent), status: statusMap.amountSpent },
+                  { title: "Alcance", val: FORMATTERS.number(data.metrics.marketingMetrics.reach), icon: <ReachIcon size={14} />, meta: "Único" },
+                  { title: "Impressões", val: FORMATTERS.number(data.metrics.marketingMetrics.impressions), icon: <ReachIcon size={14} />, meta: "Visualizações" },
+                  { title: "Frequência", val: data.metrics.marketingMetrics.frequency.toFixed(2), icon: <RefreshCw size={14} />, meta: scaledGoals.frequency.toFixed(1), status: statusMap.frequency },
+                  { title: "CPM", val: FORMATTERS.currency(data.metrics.marketingMetrics.cpm), icon: <Percent size={14} />, meta: FORMATTERS.currency(scaledGoals.cpm), status: statusMap.cpm }
+                ].map((kpi, idx) => (
+                  <div key={idx} className="px-6 py-4 group hover:bg-slate-50 dark:hover:bg-slate-950/50 transition-colors">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <div className="text-primary opacity-60 group-hover:opacity-100 transition-opacity">{kpi.icon}</div>
+                      <span className="text-xs font-medium text-slate-500 cursor-default">{kpi.title}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg font-semibold text-slate-800 dark:text-white leading-none">{kpi.val}</span>
+                      {kpi.status && <StatusBadge status={kpi.status} />}
+                    </div>
+                    <div className="mt-1.5 text-[10px] text-slate-400">Meta: {kpi.meta}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-5 divide-x divide-slate-100 dark:divide-slate-800/50">
+                {[
+                  { title: "Cliques", val: FORMATTERS.number(data.metrics.marketingMetrics.clicks), icon: <MousePointer2 size={14} />, meta: "Cliques no Link" },
+                  { title: "CPC", val: FORMATTERS.currency(data.metrics.marketingMetrics.cpc), icon: <DollarSign size={14} />, meta: "Custo Médio" },
+                  { title: "CTR", val: FORMATTERS.percent(data.metrics.marketingMetrics.ctr), icon: <Percent size={14} />, meta: FORMATTERS.percent(scaledGoals.ctr), status: statusMap.ctr },
+                  { title: "Leads (Plataforma)", val: FORMATTERS.number(data.metrics.marketingMetrics.leads), icon: <Users size={14} />, meta: FORMATTERS.number(scaledGoals.leads), status: statusMap.leads }, // Updated to use direct leads metric
+                  { title: "CPL", val: FORMATTERS.currency(data.metrics.marketingMetrics.cpl), icon: <CplIcon size={14} />, meta: FORMATTERS.currency(scaledGoals.cpl), status: statusMap.cpl }
+                ].map((kpi, idx) => (
+                  <div key={idx} className="px-6 py-4 group hover:bg-slate-50 dark:hover:bg-slate-950/50 transition-colors">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <div className="text-primary opacity-60 group-hover:opacity-100 transition-opacity">{kpi.icon}</div>
+                      <span className="text-xs font-medium text-slate-500 cursor-default">{kpi.title}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg font-semibold text-slate-800 dark:text-white leading-none">{kpi.val}</span>
+                      {kpi.status && <StatusBadge status={kpi.status} />}
+                    </div>
+                    <div className="mt-1.5 text-[10px] text-slate-400">Meta: {kpi.meta}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <MarketingEvolutionChart data={(() => {
+              if (!data?.rawDataByTable) return [];
+              const key = Object.keys(data.rawDataByTable).find(k => k.toLowerCase().includes('marketing'));
+              return key ? data.rawDataByTable[key] : [];
+            })()} />
+
+            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm relative overflow-hidden">
+              <div className="absolute top-0 right-0 p-10 opacity-[0.03] rotate-12"><VerticalBarIcon size={300} /></div>
+
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8 relative z-10">
+                <div className="flex items-center gap-4">
+                  <div className="p-3 bg-primary/10 rounded-xl text-primary shadow-sm"><Video size={24} /></div>
+                  <div>
+                    <h3 className="text-xl font-bold text-slate-800 dark:text-white leading-tight">Monitor de Retenção de Vídeo</h3>
+                    <p className="text-xs text-slate-500 font-medium mt-0.5">Análise técnica de queda de audiência por marcos de visualização</p>
+                  </div>
+                </div>
+                <div className="relative">
+                  <select
+                    className="px-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold uppercase tracking-wide outline-none dark:text-white cursor-pointer appearance-none shadow-sm pr-10"
+                    value={retentionSortOrder}
+                    onChange={(e) => setRetentionSortOrder(e.target.value as 'default' | 'highest')}
+                  >
+                    <option value="default">Padrão</option>
+                    <option value="highest">Maior Retenção</option>
+                  </select>
+                  <ChevronRight size={16} className="absolute right-3 top-1/2 -translate-y-1/2 rotate-90 text-primary pointer-events-none" />
+                </div>
+              </div>
+
+              <div className="relative z-10 w-full">
+                <VideoRetentionChart data={retentionSortOrder === 'highest'
+                  ? [...data.creativePlayback].sort((a, b) => b.retentionRate - a.retentionRate)
+                  : data.creativePlayback
+                } />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm mt-4">
+              <div className="flex items-center justify-between mb-8 px-2">
+                <div className="flex items-center gap-4">
+                  <div className="p-3 bg-primary/10 rounded-xl text-primary"><Award size={24} /></div>
+                  <div><h3 className="text-lg font-bold text-slate-800 dark:text-white leading-tight">Ranking de Performance</h3><p className="text-xs font-medium text-slate-400">Análise Qualitativa: Leads &gt; CPL &gt; CTR</p></div>
+                </div>
+              </div>
+              <div className="overflow-x-auto custom-scrollbar">
+                <table className="w-full text-left border-separate border-spacing-0">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-900/50">
+                      <th className="py-4 px-6 text-left text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">Origem & Peça Publicitária</th>
+                      <th className="py-4 px-4 text-center text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">Leads</th>
+                      <th className="py-4 px-4 text-center text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">Investimento</th>
+                      <th className="py-4 px-4 text-center text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">CPL</th>
+                      <th className="py-4 px-4 text-center text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">CTR</th>
+                      <th className="py-4 px-6 text-right text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">Performance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adRankingData.length > 0 ? adRankingData.map((item, index) => {
+                      const cplStatus = calculateStatus(item.cpl, scaledGoals.cpl, 'lower-better');
+                      const ctrStatus = calculateStatus(item.ctr, scaledGoals.ctr, 'higher-better');
+                      const isTopWinner = index === 0 && item.leads > 0;
+                      return (
+                        <tr key={index} className="group hover:bg-slate-50 dark:hover:bg-slate-900/30 transition-all border-b border-slate-100 dark:border-slate-800/50 last:border-none">
+                          <td className="py-4 px-6">
+                            <div className="flex items-center gap-2">
+                              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate max-w-[180px]">{item.ad}</p>
+
+                              {/* Campaign Icon with Tooltip */}
+                              <div className="relative group/campaign-table">
+                                <button
+                                  className="p-1 rounded bg-blue-50 dark:bg-blue-900/20 hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors cursor-help"
+                                  title={item.campaign}
+                                >
+                                  <Layers size={12} className="text-blue-500" />
+                                </button>
+                                <div className="absolute left-0 top-full mt-1 px-2.5 py-1.5 bg-slate-900 text-white text-[9px] font-medium rounded-lg shadow-lg opacity-0 invisible group-hover/campaign-table:opacity-100 group-hover/campaign-table:visible transition-all z-10 whitespace-nowrap">
+                                  <div className="text-[7px] text-slate-400 uppercase tracking-wide mb-0.5">Campanha</div>
+                                  {item.campaign}
+                                </div>
+                              </div>
+
+                              {/* Ad Set Icon with Tooltip */}
+                              <div className="relative group/adset-table">
+                                <button
+                                  className="p-1 rounded bg-purple-50 dark:bg-purple-900/20 hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors cursor-help"
+                                  title={item.adset}
+                                >
+                                  <Layout size={12} className="text-purple-500" />
+                                </button>
+                                <div className="absolute left-0 top-full mt-1 px-2.5 py-1.5 bg-slate-900 text-white text-[9px] font-medium rounded-lg shadow-lg opacity-0 invisible group-hover/adset-table:opacity-100 group-hover/adset-table:visible transition-all z-10 whitespace-nowrap">
+                                  <div className="text-[7px] text-slate-400 uppercase tracking-wide mb-0.5">Conjunto</div>
+                                  {item.adset}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-4 px-4 text-center"><span className="text-sm font-semibold text-slate-900 dark:text-white">{FORMATTERS.number(item.leads)}</span></td>
+                          <td className="py-4 px-4 text-center"><span className="text-xs font-medium text-slate-500">{FORMATTERS.currency(item.spend)}</span></td>
+                          <td className="py-4 px-4 text-center"><div className="flex flex-col items-center gap-1"><span className={`text-xs font-semibold ${item.cpl <= scaledGoals.cpl ? 'text-emerald-500' : 'text-slate-500'}`}>{FORMATTERS.currency(item.cpl)}</span><StatusBadge status={cplStatus} /></div></td>
+                          <td className="py-4 px-4 text-center"><div className="flex flex-col items-center gap-1"><span className="text-xs font-medium text-slate-600 dark:text-slate-300">{FORMATTERS.percent(item.ctr)}</span><StatusBadge status={ctrStatus} /></div></td>
+                          <td className="py-4 px-6 text-right">{isTopWinner ? (<div className="inline-flex items-center gap-1.5 bg-emerald-500 px-3 py-1.5 rounded-lg shadow-sm"><Trophy size={14} className="text-white" /><span className="text-[9px] font-bold text-white uppercase tracking-wider">Líder</span></div>) : index < 3 && item.leads > 0 ? (<div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg"><Star size={14} className="fill-blue-600" /><span className="text-[9px] font-bold uppercase">Top {index + 1}</span></div>) : (<span className="text-[10px] text-slate-400 font-medium">Standard</span>)}</td>
+                        </tr>
+                      );
+                    }) : (<tr><td colSpan={6} className="py-20 text-center"><Database size={32} className="mx-auto text-slate-200 mb-4" /><p className="text-xs font-medium text-slate-400">Aguardando dados</p></td></tr>)}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'sales' && (
+          <div className={`space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-10 transition-opacity ${isFiltering ? 'opacity-50' : 'opacity-100'}`}>
+            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col md:flex-row gap-4 shadow-sm"><div className="relative flex-1"><Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input type="text" placeholder="Buscar cliente..." className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm font-medium outline-none dark:text-white transition-all focus:ring-2 focus:ring-primary/20 shadow-inner" value={salesSearch} onChange={(e) => setSalesSearch(e.target.value)} /></div><div className="relative min-w-[240px]"><select className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs font-semibold uppercase tracking-wide outline-none dark:text-white cursor-pointer appearance-none shadow-sm" value={selectedStage} onChange={(e) => setSelectedStage(e.target.value)}><option value="all">Todas as Etapas</option>{orderedStages.map(s => <option key={s} value={s}>{s}</option>)}</select><ChevronRight size={16} className="absolute right-4 top-1/2 -translate-y-1/2 rotate-90 text-primary pointer-events-none" /></div></div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">{filteredLeads.length > 0 ? filteredLeads.map((lead) => (<div key={lead.id} className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col hover:shadow-md hover:-translate-y-1 transition-all group cursor-pointer shadow-sm relative overflow-hidden">{lead.stage.toLowerCase().includes('concluid') || lead.stage.toLowerCase() === 'venda' ? (<div className="absolute top-0 right-0 p-3 bg-emerald-500 text-white rounded-bl-2xl shadow-sm"><ShoppingBag size={14} /></div>) : null}<div className="flex items-center gap-4 mb-4"><div className="w-12 h-12 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-primary flex items-center justify-center font-bold group-hover:bg-primary group-hover:text-white transition-all text-lg shadow-sm">{lead.name.charAt(0).toUpperCase()}</div><div><h4 className="font-semibold text-slate-800 dark:text-white text-base leading-tight group-hover:text-primary transition-colors">{lead.name}</h4><p className="text-[10px] font-medium text-slate-400 uppercase mt-1 tracking-wider">{lead.stage}</p></div></div><div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800"><div className="flex items-center gap-3 text-xs font-medium text-slate-500"><Mail size={14} className="text-primary" /> <span className="truncate">{lead.email}</span></div><div className="flex items-center gap-3 text-xs font-medium text-slate-500"><Phone size={14} className="text-emerald-500" /> {lead.phone}</div></div></div>)) : (<div className="col-span-full py-20 text-center bg-white dark:bg-slate-800 rounded-xl border-2 border-dashed border-slate-200 dark:border-slate-800 shadow-sm"><Database size={48} className="mx-auto text-slate-200 mb-4" /><p className="text-slate-400 font-medium text-sm">Nenhum registro encontrado</p></div>)}</div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
+
+export default App;
